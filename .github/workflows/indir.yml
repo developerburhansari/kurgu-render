@@ -1,0 +1,58 @@
+# Kurgu Atolyesi: bilgisayardan inmeyen videolari GitHub sunucusunda yt-dlp ile indirir (panel bu dosyayi repoya kendisi koyar; elle degistirme)
+# veri = RENDER_ANAHTAR ile sifreli {url, args (yt-dlp format ayarlari), cerez (Netscape metni)}; adres loglarda gizlenir.
+# Cikti: release i-<etiket> icine sifreli parcalar (dosya basina 1900 MB) + sifreli bilgi.json; panel indirip cozer, sonra release'i siler.
+name: indir
+run-name: indir ${{ inputs.etiket }}
+on:
+  workflow_dispatch:
+    inputs:
+      etiket: {description: 'is etiketi', required: true, type: string}
+      veri: {description: 'sifreli JSON (base64)', required: true, type: string}
+      ntfy: {description: 'ilerleme kanali (ntfy.sh)', required: false, type: string, default: ''}
+permissions:
+  contents: write
+env:
+  SIFRE: -aes-256-cbc -pbkdf2 -iter 100000 -md sha256
+jobs:
+  indir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Indir
+        env: {GH_TOKEN: '${{ github.token }}', ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}', VERI: '${{ inputs.veri }}', KANAL: '${{ inputs.ntfy }}', ETIKET: '${{ inputs.etiket }}'}
+        run: |
+          set -uo pipefail
+          bildir() { if [ -n "$KANAL" ]; then curl -s -m 10 -d "$1" "https://ntfy.sh/$KANAL" >/dev/null || true; fi; }
+          dur() { echo "HATA: $1"; bildir "I hata $1"; exit 1; }
+          echo "$VERI" | base64 -d | openssl enc -d $SIFRE -pass env:ANAHTAR > v.json || dur "veri cozulemedi (anahtar?)"
+          URL=$(jq -r .url v.json); echo "::add-mask::$URL"
+          bildir "I kurulum"
+          python3 -m pip install -q -U --break-system-packages "yt-dlp[default]" >/dev/null 2>&1 || python3 -m pip install -q -U "yt-dlp[default]" >/dev/null 2>&1 || dur "yt-dlp kurulamadi"
+          jq -r '.args[]' v.json > args.txt
+          CZ=(); if [ "$(jq -r '.cerez // ""' v.json)" != "" ]; then jq -r .cerez v.json > cerez.txt; CZ=(--cookies cerez.txt); fi
+          mapfile -t ARGS < args.txt
+          mkdir -p out
+          bildir "I indiriliyor"
+          SON=-1
+          python3 -m yt_dlp --newline --no-playlist --no-warnings --retries 10 --extractor-retries 5 --concurrent-fragments 8 --js-runtimes node \
+            --merge-output-format mp4 --write-info-json -o "out/video.%(ext)s" "${CZ[@]}" "${ARGS[@]}" "$URL" 2> hata.txt | while IFS= read -r s; do
+              P=$(echo "$s" | sed -nE 's/^\[download\] +([0-9]+)\.[0-9]+% of ~? *([0-9.]+[KMG]iB).*/\1 \2/p')
+              if [ -n "$P" ]; then Y=${P%% *}; Y10=$((Y / 10 * 10)); if [ "$Y10" != "$SON" ]; then SON=$Y10; bildir "I yuzde $P"; fi; fi
+            done
+          rm -f cerez.txt
+          V=$(ls out/video.* 2>/dev/null | grep -v '\.info\.json$' | grep -vE '\.f[0-9]+\.|\.part$|\.ytdl$' | head -1)
+          [ -n "$V" ] || dur "indirilemedi: $(tail -c 400 hata.txt | URL="$URL" python3 -c 'import os,sys; print(sys.stdin.read().replace(os.environ["URL"], "<adres>").replace("\n", " "))')"
+          EXT=${V##*.}; BOYUT=$(stat -c %s "$V")
+          jq -c --arg ext "$EXT" --argjson boyut "$BOYUT" '{baslik: .title, id: .id, sure: .duration, yukseklik: .height, genislik: .width, ext: $ext, boyut: $boyut}' out/video.info.json > bilgi.json 2>/dev/null || echo "{\"ext\":\"$EXT\",\"boyut\":$BOYUT}" > bilgi.json
+          echo "indi: $((BOYUT / 1048576)) MB ($EXT)"
+          bildir "I sifreleniyor $BOYUT"
+          mkdir -p enc
+          openssl enc -e $SIFRE -pass env:ANAHTAR -in "$V" | split -b 1900m -d -a 3 - enc/video.enc. || dur "sifrelenemedi"
+          openssl enc -e $SIFRE -pass env:ANAHTAR -in bilgi.json -out enc/bilgi.enc || dur "sifrelenemedi"
+          rm -rf out
+          for t in 1 2 3; do gh release create "i-$ETIKET" -R "${{ github.repository }}" --prerelease --title "i-$ETIKET" --notes "gecici indirme (sifreli)" && break; [ $t = 3 ] && dur "release acilamadi"; sleep 5; done
+          bildir "I yukleniyor $BOYUT"
+          for f in enc/*; do
+            for t in 1 2 3 4 5; do gh release upload "i-$ETIKET" "$f" -R "${{ github.repository }}" --clobber && break; [ $t = 5 ] && dur "yuklenemedi: $(basename $f)"; sleep $((t * 5)); done
+          done
+          bildir "I tamam $(ls enc | grep -c '^video\.enc\.') $BOYUT"
