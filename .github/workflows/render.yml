@@ -1,0 +1,92 @@
+# Kurgu Atolyesi: bulutta render (panel bu dosyayi repoya kendisi koyar; elle degistirme)
+# Paket (remotion kodu + public/) ve ciktilar AES-256 ile sifreli; anahtar repo gizli ayarinda (RENDER_ANAHTAR)
+name: render
+run-name: render ${{ inputs.etiket }}
+on:
+  workflow_dispatch:
+    inputs:
+      etiket: {description: 'paket etiketi', required: true, type: string}
+      komp: {description: 'kompozisyon', required: true, type: string}
+      parcalar: {description: 'JSON kare araliklari', required: true, type: string}
+      ses: {description: 'ses kare araligi', required: true, type: string}
+      olcek: {description: 'olcek', required: true, type: string}
+permissions:
+  contents: read
+env:
+  FORCE_COLOR: '0'
+  SIFRE: -aes-256-cbc -pbkdf2 -iter 100000 -md sha256
+jobs:
+  parca:
+    name: parca ${{ strategy.job-index }} ${{ matrix.aralik }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        aralik: ${{ fromJSON(inputs.parcalar) }}
+    steps:
+      - name: Paket
+        env: {GH_TOKEN: '${{ github.token }}', ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
+        run: |
+          gh release download "${{ inputs.etiket }}" -R "${{ github.repository }}" -p paket.enc
+          mkdir remotion
+          openssl enc -d $SIFRE -pass env:ANAHTAR -in paket.enc | tar -x -C remotion
+          rm paket.enc
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: remotion/package-lock.json}
+      - name: Kurulum
+        working-directory: remotion
+        run: npm ci --no-audit --no-fund --loglevel=error && npx remotion browser ensure
+      - name: Render
+        working-directory: remotion
+        run: npx remotion render src/index.ts "${{ inputs.komp }}" parca.mp4 --frames=${{ matrix.aralik }} --codec=h264 --crf=18 --muted --scale=${{ inputs.olcek }} --concurrency=4
+      - name: Sifrele
+        env: {ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
+        run: openssl enc $SIFRE -salt -pass env:ANAHTAR -in remotion/parca.mp4 -out parca.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: 'parca-${{ strategy.job-index }}', path: parca.enc, retention-days: 1, compression-level: 0}
+  ses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Paket
+        env: {GH_TOKEN: '${{ github.token }}', ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
+        run: |
+          gh release download "${{ inputs.etiket }}" -R "${{ github.repository }}" -p paket.enc
+          mkdir remotion
+          openssl enc -d $SIFRE -pass env:ANAHTAR -in paket.enc | tar -x -C remotion
+          rm paket.enc
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: remotion/package-lock.json}
+      - name: Kurulum
+        working-directory: remotion
+        run: npm ci --no-audit --no-fund --loglevel=error && npx remotion browser ensure
+      - name: Render
+        working-directory: remotion
+        run: npx remotion render src/index.ts "${{ inputs.komp }}" ses.wav --frames=${{ inputs.ses }} --codec=wav --concurrency=4
+      - name: Sifrele
+        env: {ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
+        run: openssl enc $SIFRE -salt -pass env:ANAHTAR -in remotion/ses.wav -out ses.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: ses, path: ses.enc, retention-days: 1, compression-level: 0}
+  birlestir:
+    needs: [parca, ses]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: parcalar}
+      - name: Birlestir
+        env: {ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
+        run: |
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          cd parcalar
+          for d in parca-*; do openssl enc -d $SIFRE -pass env:ANAHTAR -in "$d/parca.enc" -out "$d.mp4"; done
+          openssl enc -d $SIFRE -pass env:ANAHTAR -in ses/ses.enc -out ses.wav
+          ls parca-*.mp4 | sort -t- -k2 -n | sed "s/.*/file '&'/" > liste.txt
+          cat liste.txt
+          ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i liste.txt -i ses.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 320k -shortest -movflags +faststart ../sonuc.mp4
+          cd ..
+          openssl enc $SIFRE -salt -pass env:ANAHTAR -in sonuc.mp4 -out sonuc.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: sonuc, path: sonuc.enc, retention-days: 1, compression-level: 0}
