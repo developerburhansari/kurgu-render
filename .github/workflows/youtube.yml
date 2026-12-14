@@ -1,0 +1,69 @@
+# Kurgu Atolyesi: GitHub'daki render'i bilgisayara indirmeden YouTube'a yukler (panel bu dosyayi repoya kendisi koyar; elle degistirme)
+# veri = RENDER_ANAHTAR ile sifreli {token (1 saatlik YouTube erisim jetonu), meta (baslik, aciklama...), liste}; jeton loglarda gizlenir
+name: youtube
+run-name: youtube ${{ inputs.surum }} ${{ inputs.etiket }}
+on:
+  workflow_dispatch:
+    inputs:
+      etiket: {description: 'is etiketi', required: true, type: string}
+      surum: {description: 'kurgu klasoru (release etiketi)', required: true, type: string}
+      dosya: {description: 'sifreli render dosyasi (cikti-...enc)', required: true, type: string}
+      veri: {description: 'sifreli JSON (base64)', required: true, type: string}
+      ntfy: {description: 'ilerleme kanali (ntfy.sh)', required: false, type: string, default: ''}
+permissions:
+  contents: read
+env:
+  SIFRE: -aes-256-cbc -pbkdf2 -iter 100000 -md sha256
+jobs:
+  yukle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: YouTube'a yukle
+        env: {GH_TOKEN: '${{ github.token }}', ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}', VERI: '${{ inputs.veri }}', KANAL: '${{ inputs.ntfy }}', DOSYA: '${{ inputs.dosya }}', SURUM: '${{ inputs.surum }}'}
+        run: |
+          set -uo pipefail
+          bildir() { if [ -n "$KANAL" ]; then curl -s -m 10 -d "$1" "https://ntfy.sh/$KANAL" >/dev/null || true; fi; }
+          dur() { echo "HATA: $1"; bildir "Y hata $1"; exit 1; }
+          echo "$VERI" | base64 -d | openssl enc -d $SIFRE -pass env:ANAHTAR > v.json || dur "veri cozulemedi (anahtar?)"
+          TOKEN=$(jq -r .token v.json); echo "::add-mask::$TOKEN"
+          bildir "Y indiriliyor"
+          for t in 1 2 3 4 5; do gh release download "$SURUM" -R "${{ github.repository }}" -p "$DOSYA" --clobber && break; [ $t = 5 ] && dur "render indirilemedi"; sleep $((t * 3)); done
+          openssl enc -d $SIFRE -pass env:ANAHTAR -in "$DOSYA" -out video.mp4 || dur "render cozulemedi"
+          rm -f "$DOSYA"
+          BOYUT=$(stat -c %s video.mp4); echo "video: $((BOYUT / 1048576)) MB"
+          jq -c .meta v.json > meta.json
+          LOC=$(curl -sS -D - -o bas.json -X POST "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status,paidProductPlacementDetails" \
+            -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json; charset=UTF-8" -H "X-Upload-Content-Length: $BOYUT" -H "X-Upload-Content-Type: video/mp4" \
+            --data-binary @meta.json | grep -i '^location:' | head -1 | cut -d' ' -f2 | tr -d '\r' || true)
+          [ -n "$LOC" ] || dur "yukleme baslatilamadi: $(head -c 300 bas.json | tr '\n' ' ')"
+          bildir "Y yukleniyor $BOYUT"
+          T0=$(date +%s)
+          for t in 1 2 3; do
+            KOD=$(curl -sS -X PUT "$LOC" -H "Authorization: Bearer $TOKEN" -H "Content-Type: video/mp4" -T video.mp4 -o sonuc.json -w '%{http_code}' || echo 000)
+            if [ "$KOD" = 200 ] || [ "$KOD" = 201 ]; then break; fi
+            echo "yukleme denemesi $t: $KOD $(head -c 300 sonuc.json 2>/dev/null | tr '\n' ' ')"; [ $t = 3 ] && dur "yukleme hatasi $KOD"; sleep $((t * 5))
+          done
+          ID=$(jq -r '.id // empty' sonuc.json); [ -n "$ID" ] || dur "video kimligi donmedi"
+          GOR=$(jq -r '.status.privacyStatus // ""' sonuc.json)
+          echo "yuklendi: https://youtu.be/$ID ($GOR, $(( $(date +%s) - T0 )) sn)"
+          LISTE=$(jq -r '.liste // ""' v.json)
+          if [ -n "$LISTE" ]; then
+            PID=""; SAYFA=""
+            while :; do
+              R=$(curl -sS -H "Authorization: Bearer $TOKEN" "https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50${SAYFA:+&pageToken=$SAYFA}")
+              PID=$(echo "$R" | jq -r --arg l "$LISTE" '[.items[]? | select((.snippet.title | ascii_downcase) == ($l | ascii_downcase))][0].id // empty')
+              SAYFA=$(echo "$R" | jq -r '.nextPageToken // empty')
+              if [ -n "$PID" ] || [ -z "$SAYFA" ]; then break; fi
+            done
+            if [ -z "$PID" ]; then
+              PID=$(curl -sS -X POST "https://www.googleapis.com/youtube/v3/playlists?part=snippet,status" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+                -d "$(jq -nc --arg t "$LISTE" '{snippet: {title: $t}, status: {privacyStatus: "public"}}')" | jq -r '.id // empty'); echo "oynatma listesi acildi: $LISTE"
+            fi
+            if [ -n "$PID" ]; then
+              curl -sS -o /dev/null -X POST "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+                -d "$(jq -nc --arg p "$PID" --arg v "$ID" '{snippet: {playlistId: $p, resourceId: {kind: "youtube#video", videoId: $v}}}')" && echo "oynatma listesine eklendi: $LISTE" && LST="liste"
+            fi
+          fi
+          bildir "Y tamam $ID $GOR ${LST:-}"
+          rm -f video.mp4 v.json meta.json
