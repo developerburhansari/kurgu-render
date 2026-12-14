@@ -1,17 +1,20 @@
 # Kurgu Atolyesi: bulutta render (panel bu dosyayi repoya kendisi koyar; elle degistirme)
-# Paket (remotion kodu + public/) ve ciktilar AES-256 ile sifreli; anahtar repo gizli ayarinda (RENDER_ANAHTAR)
+# Her kurgunun klipleri kendi release'inde (k-<konu>--<kurgu>); kod paketi + klipler ve ciktilar AES-256 ile sifreli; anahtar repo gizli ayarinda (RENDER_ANAHTAR)
 name: render
-run-name: render ${{ inputs.etiket }}
+run-name: render ${{ inputs.surum }} ${{ inputs.etiket }}
 on:
   workflow_dispatch:
     inputs:
       etiket: {description: 'paket etiketi', required: true, type: string}
+      surum: {description: 'kurgu klasoru (release etiketi)', required: true, type: string}
+      cikti: {description: 'kurgu klasorune konacak sifreli cikti adi', required: true, type: string}
       komp: {description: 'kompozisyon', required: true, type: string}
       parcalar: {description: 'JSON kare araliklari', required: true, type: string}
       ses: {description: 'ses kare araligi', required: true, type: string}
       olcek: {description: 'olcek', required: true, type: string}
+      olcekle: {description: 'birlestirmede ffmpeg -vf (bos = kopyala)', required: false, type: string, default: ''}
 permissions:
-  contents: read
+  contents: write
 env:
   FORCE_COLOR: '0'
   SIFRE: -aes-256-cbc -pbkdf2 -iter 100000 -md sha256
@@ -28,10 +31,21 @@ jobs:
       - name: Paket
         env: {GH_TOKEN: '${{ github.token }}', ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
         run: |
-          gh release download "${{ inputs.etiket }}" -R "${{ github.repository }}" -p paket.enc
+          # kod paketi + bu kurgunun klasorundeki (release) klipler
+          gh release download "${{ inputs.surum }}" -R "${{ github.repository }}" -p "paket-${{ inputs.etiket }}.enc"
           mkdir remotion
-          openssl enc -d $SIFRE -pass env:ANAHTAR -in paket.enc | tar -x -C remotion
-          rm paket.enc
+          openssl enc -d $SIFRE -pass env:ANAHTAR -in "paket-${{ inputs.etiket }}.enc" | tar -x -C remotion
+          rm -f paket-*.enc
+          jq -r '.dosyalar[]' remotion/gh_varlik.json | sort -u | sed 's/.*/&.enc/' > gerekli.txt
+          echo "$(wc -l < gerekli.txt) klip indiriliyor"
+          mkdir v
+          xargs -a gerekli.txt printf -- '-p\n%s\n' | xargs -d '\n' gh release download "${{ inputs.surum }}" -R "${{ github.repository }}" -D v
+          jq -r '.dosyalar | to_entries[] | "\(.value)\t\(.key)"' remotion/gh_varlik.json | while IFS=$'\t' read -r h f; do
+            mkdir -p "remotion/public/$(dirname "$f")"
+            openssl enc -d $SIFRE -pass env:ANAHTAR -in "v/$h.enc" -out "remotion/public/$f"
+          done
+          rm -rf v gerekli.txt
+          du -sh remotion/public
       - uses: actions/setup-node@v4
         with: {node-version: 22, cache: npm, cache-dependency-path: remotion/package-lock.json}
       - name: Kurulum
@@ -52,10 +66,21 @@ jobs:
       - name: Paket
         env: {GH_TOKEN: '${{ github.token }}', ANAHTAR: '${{ secrets.RENDER_ANAHTAR }}'}
         run: |
-          gh release download "${{ inputs.etiket }}" -R "${{ github.repository }}" -p paket.enc
+          # kod paketi + bu kurgunun klasorundeki (release) klipler
+          gh release download "${{ inputs.surum }}" -R "${{ github.repository }}" -p "paket-${{ inputs.etiket }}.enc"
           mkdir remotion
-          openssl enc -d $SIFRE -pass env:ANAHTAR -in paket.enc | tar -x -C remotion
-          rm paket.enc
+          openssl enc -d $SIFRE -pass env:ANAHTAR -in "paket-${{ inputs.etiket }}.enc" | tar -x -C remotion
+          rm -f paket-*.enc
+          jq -r '.dosyalar[]' remotion/gh_varlik.json | sort -u | sed 's/.*/&.enc/' > gerekli.txt
+          echo "$(wc -l < gerekli.txt) klip indiriliyor"
+          mkdir v
+          xargs -a gerekli.txt printf -- '-p\n%s\n' | xargs -d '\n' gh release download "${{ inputs.surum }}" -R "${{ github.repository }}" -D v
+          jq -r '.dosyalar | to_entries[] | "\(.value)\t\(.key)"' remotion/gh_varlik.json | while IFS=$'\t' read -r h f; do
+            mkdir -p "remotion/public/$(dirname "$f")"
+            openssl enc -d $SIFRE -pass env:ANAHTAR -in "v/$h.enc" -out "remotion/public/$f"
+          done
+          rm -rf v gerekli.txt
+          du -sh remotion/public
       - uses: actions/setup-node@v4
         with: {node-version: 22, cache: npm, cache-dependency-path: remotion/package-lock.json}
       - name: Kurulum
@@ -85,8 +110,15 @@ jobs:
           openssl enc -d $SIFRE -pass env:ANAHTAR -in ses/ses.enc -out ses.wav
           ls parca-*.mp4 | sort -t- -k2 -n | sed "s/.*/file '&'/" > liste.txt
           cat liste.txt
-          ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i liste.txt -i ses.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 320k -shortest -movflags +faststart ../sonuc.mp4
+          VF="${{ inputs.olcekle }}"
+          if [ -n "$VF" ]; then V="-vf $VF -c:v libx264 -crf 20 -preset fast"; else V="-c:v copy"; fi
+          ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i liste.txt -i ses.wav -map 0:v -map 1:a $V -c:a aac -b:a 320k -shortest -movflags +faststart ../sonuc.mp4
           cd ..
           openssl enc $SIFRE -salt -pass env:ANAHTAR -in sonuc.mp4 -out sonuc.enc
+      - name: Kurgu klasorune koy
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          cp sonuc.enc "${{ inputs.cikti }}"
+          gh release upload "${{ inputs.surum }}" "${{ inputs.cikti }}" -R "${{ github.repository }}" --clobber
       - uses: actions/upload-artifact@v4
         with: {name: sonuc, path: sonuc.enc, retention-days: 1, compression-level: 0}
