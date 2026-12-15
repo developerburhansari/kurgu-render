@@ -35,7 +35,7 @@ jobs:
           bildir "I indiriliyor"
           SON=-1
           python3 -m yt_dlp --newline --no-playlist --no-warnings --retries 10 --extractor-retries 5 --concurrent-fragments 8 --js-runtimes node \
-            --merge-output-format mp4 --write-info-json -o "out/video.%(ext)s" "${CZ[@]}" "${ARGS[@]}" "$URL" 2> hata.txt | while IFS= read -r s; do
+            --merge-output-format mp4 --remux-video mp4 --write-info-json -o "out/video.%(ext)s" "${CZ[@]}" "${ARGS[@]}" "$URL" 2> hata.txt | while IFS= read -r s; do
               P=$(echo "$s" | sed -nE 's/^\[download\] +([0-9]+)\.[0-9]+% of ~? *([0-9.]+[KMG]iB).*/\1 \2/p')
               if [ -n "$P" ]; then Y=${P%% *}; Y10=$((Y / 10 * 10)); if [ "$Y10" != "$SON" ]; then SON=$Y10; bildir "I yuzde $P"; fi; fi
             done
