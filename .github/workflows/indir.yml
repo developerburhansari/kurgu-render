@@ -65,6 +65,12 @@ jobs:
             bildir "I aktarici ${#ADR[@]} adres"
             echo "== 3/4 Aktaricidan indiriliyor =="
           fi
+          # yerel cf yolu (kullanici 16 Ara): kaynak adresi panelde (bilgisayarda) cerezsiz bulundu, aktarici linkiyle geldi
+          if [ "$(jq -r '.cfBilgi.host // ""' v.json)" != "" ]; then
+            echo "== 1/4 Kaynak adresi bilgisayarda bulundu (yt-dlp -g, cerezsiz): $(jq -r .cfBilgi.n v.json) adres =="
+            echo "== 2/4 Cloudflare aktaricisi: $(jq -r .cfBilgi.host v.json) ($(jq -r '.cfBilgi.profil // "-"' v.json)) =="
+            echo "== 3/4 Aktaricidan indiriliyor =="; bildir "I aktarici $(jq -r .cfBilgi.n v.json) adres"
+          fi
           KAYNAK=$(jq -r '.kaynak // ""' v.json)
           DOGRUDAN=$(jq -r '(.dogrudan // []) | length' v.json)
           if [ "$DOGRUDAN" -gt 0 ]; then
@@ -103,7 +109,7 @@ jobs:
             else mv out/p0 out/video.mp4; fi
             echo '{}' > out/video.info.json
             V=$(ls out/video.* | grep -v '\.info\.json$' | head -1 || true)
-            [ -n "$(jq -r '.cf.adres // ""' v.json)" ] && echo "== 4/4 Indi: $(( $(stat -c %s "$V") / 1048576 )) MB; Premiere uyumu kontrolu, sifreleme ve yukleme =="
+            [ -n "$(jq -r '(.cf.adres // .cfBilgi.host) // ""' v.json)" ] && echo "== 4/4 Indi: $(( $(stat -c %s "$V") / 1048576 )) MB; Premiere uyumu kontrolu, sifreleme ve yukleme =="
           elif [ -n "$KAYNAK" ]; then
             mkdir -p out yk; bildir "I aliniyor"
             for t in 1 2 3; do gh release download "$KAYNAK" -R "${{ github.repository }}" -p 'kaynak.enc.*' -D yk --clobber && break; [ $t = 3 ] && dur "yuklenen dosya alinamadi"; sleep 5; done
