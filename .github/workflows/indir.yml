@@ -67,7 +67,7 @@ jobs:
           fi
           # yerel cf yolu (kullanici 16 Ara): kaynak adresi panelde (bilgisayarda) cerezsiz bulundu, aktarici linkiyle geldi
           if [ "$(jq -r '.cfBilgi.host // ""' v.json)" != "" ]; then
-            echo "== 1/4 Kaynak adresi bilgisayarda bulundu (yt-dlp -g, cerezsiz): $(jq -r .cfBilgi.n v.json) adres =="
+            echo "== 1/4 Kaynak adresi bilgisayarda bulundu (yt-dlp -g): $(jq -r .cfBilgi.n v.json) adres =="
             echo "== 2/4 Cloudflare aktaricisi: $(jq -r .cfBilgi.host v.json) ($(jq -r '.cfBilgi.profil // "-"' v.json)) =="
             echo "== 3/4 Aktaricidan indiriliyor =="; bildir "I aktarici $(jq -r .cfBilgi.n v.json) adres"
           fi
@@ -102,6 +102,7 @@ jobs:
               [ -s curl_hata.txt ] && echo "curl: $(head -c 300 curl_hata.txt)"
               if [ "$TOP" -gt 0 ] && [ "$(stat -c %s "out/p$I")" = "$TOP" ]; then K=200; fi
               echo "adres $I: HTTP $K, $(( $(stat -c %s "out/p$I" 2>/dev/null || echo 0) / 1048576 )) MB ($(( $(date +%s) - T0 )) sn)"
+              [ "$K" = 200 ] || [ "$K" = 206 ] || echo "sunucu yaniti: $(head -c 300 "out/p$I" | tr -c '[:print:]' ' ')"
               [ "$K" = 200 ] || [ "$K" = 206 ] || dur "dogrudan adres indirilemedi: HTTP $K (adres $I)"
               I=$((I + 1))
             done
