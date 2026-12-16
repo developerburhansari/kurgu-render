@@ -42,7 +42,22 @@ jobs:
           # kaynak (kullanici 16 Ara: "dosyasi olan ama GitHub'da inemeyenleri yukleyip donustur"): panel dosyayi sifreleyip
           # release <kaynak> icine kaynak.enc.NNN parcalari olarak koyar; burada alinip cozulur, YouTube'a hic gidilmez
           KAYNAK=$(jq -r '.kaynak // ""' v.json)
-          if [ -n "$KAYNAK" ]; then
+          DOGRUDAN=$(jq -r '(.dogrudan // []) | length' v.json)
+          if [ "$DOGRUDAN" -gt 0 ]; then
+            # deneme (kullanici 16 Ara): panelin bulup gonderdigi dogrudan dosya adresleri (goruntu, ses) indirilip birlestirilir
+            mkdir -p out; bildir "I indiriliyor"; I=0
+            for u in $(jq -r '.dogrudan[]' v.json); do
+              echo "::add-mask::$u"
+              K=$(curl -sS -L -o "out/p$I" -w '%{http_code}' -A 'Mozilla/5.0' "$u" || echo 000)
+              echo "adres $I: HTTP $K, $(( $(stat -c %s "out/p$I" 2>/dev/null || echo 0) / 1048576 )) MB"
+              [ "$K" = 200 ] || [ "$K" = 206 ] || dur "dogrudan adres indirilemedi: HTTP $K (adres $I)"
+              I=$((I + 1))
+            done
+            if [ $I -gt 1 ]; then ffmpeg -y -hide_banner -v error -i out/p0 -i out/p1 -map 0:v:0 -map 1:a:0 -c copy out/video.mkv || dur "birlestirilemedi"; rm -f out/p0 out/p1
+            else mv out/p0 out/video.mp4; fi
+            echo '{}' > out/video.info.json
+            V=$(ls out/video.* | grep -v '\.info\.json$' | head -1 || true)
+          elif [ -n "$KAYNAK" ]; then
             mkdir -p out yk; bildir "I aliniyor"
             for t in 1 2 3; do gh release download "$KAYNAK" -R "${{ github.repository }}" -p 'kaynak.enc.*' -D yk --clobber && break; [ $t = 3 ] && dur "yuklenen dosya alinamadi"; sleep 5; done
             cat $(ls yk/kaynak.enc.* | sort) | openssl enc -d $SIFRE -pass env:ANAHTAR > "out/video.$(jq -r '.ext // "mp4"' v.json)" || dur "yuklenen dosya cozulemedi"
