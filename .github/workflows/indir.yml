@@ -55,11 +55,14 @@ jobs:
               rm -f out/p$I.* kod.*.txt curl_hata.txt; T0=$(date +%s); ONC=0
               if [ "$TOP" -gt 0 ]; then N=8; PB=$(( (TOP + N - 1) / N ))
                 for j in $(seq 0 $((N - 1))); do A=$(( j * PB )); B=$(( A + PB - 1 )); [ $B -lt $TOP ] || B=$((TOP - 1)); [ $A -lt $TOP ] || continue
-                  ( for d in 1 2 3; do curl -sS -L -o "out/p$I.$j" -r "$A-$B" -w '%{http_code}' -A 'Mozilla/5.0' "$u" > kod.$j.txt 2>> curl_hata.txt && grep -qE '^20[06]$' kod.$j.txt && [ "$(stat -c %s out/p$I.$j)" = $((B - A + 1)) ] && break; sleep 3; done ) &
+                  # yarim kalan aralik bastan degil kaldigi yerden devam eder (eskiden bastan iniyordu: ilerleme geri gidiyordu)
+                  ( : > "out/p$I.$j"; for d in 1 2 3 4 5 6; do V0=$(stat -c %s "out/p$I.$j"); [ $V0 -ge $((B - A + 1)) ] && break
+                      curl -sS -L -r "$((A + V0))-$B" -o "out/q$I.$j" -w '%{http_code}' -A 'Mozilla/5.0' "$u" > kod.$j.txt 2>> curl_hata.txt; cat "out/q$I.$j" >> "out/p$I.$j" 2>/dev/null; rm -f "out/q$I.$j"
+                      [ "$(stat -c %s "out/p$I.$j")" -ge $((B - A + 1)) ] && break; sleep 3; done ) &
                 done
               else ( curl -sS -L -o "out/p$I.0" -w '%{http_code}' -A 'Mozilla/5.0' "$u" > kod.0.txt 2> curl_hata.txt || echo 000 > kod.0.txt ) & fi
               while [ -n "$(jobs -r)" ]; do
-                sleep 5; S=$(cat out/p$I.* 2>/dev/null | wc -c); DT=$(( $(date +%s) - T0 )); HIZ=$(( (S - ONC) / 5 / 1024 )); ONC=$S
+                sleep 5; S=$(cat out/p$I.* out/q$I.* 2>/dev/null | wc -c); DT=$(( $(date +%s) - T0 )); HIZ=$(( (S - ONC) / 5 / 1024 )); ONC=$S
                 if [ "$TOP" -gt 0 ]; then Y=$(( S * 100 / TOP )); echo "adres $I: %$Y · $((S / 1048576)) / $((TOP / 1048576)) MB · ${HIZ} KB/sn · ${DT} sn"; bildir "I yuzde $Y $((S / 1048576))MiB"
                 else echo "adres $I: $((S / 1048576)) MB · ${HIZ} KB/sn · ${DT} sn"; fi
               done
