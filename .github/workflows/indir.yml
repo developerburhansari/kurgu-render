@@ -41,6 +41,30 @@ jobs:
           if [ "$(jq -r '.hazirla // false' v.json)" = true ]; then echo "araclar hazir: yt-dlp $(yt-dlp --version) · $(ffmpeg -version | head -1)"; bildir "I hazir"; exit 0; fi
           # kaynak (kullanici 16 Ara: "dosyasi olan ama GitHub'da inemeyenleri yukleyip donustur"): panel dosyayi sifreleyip
           # release <kaynak> icine kaynak.enc.NNN parcalari olarak koyar; burada alinip cozulur, YouTube'a hic gidilmez
+          # Cloudflare yolu (kullanici 16 Ara, Premiere'e uygun indir): kaynak adresi burada yt-dlp ile CEREZSIZ bulunur,
+          # dosya profilin Cloudflare aktaricisi uzerinden cekilir (asagidaki dogrudan indirme). Her asama loga yazilir.
+          if [ "$(jq -r '.cf.adres // ""' v.json)" != "" ]; then
+            CFA=$(jq -r .cf.adres v.json); CFG=$(jq -r .cf.gizli v.json); echo "::add-mask::$CFG"
+            URL=$(jq -r .url v.json); echo "::add-mask::$URL"
+            echo "== 1/4 Kaynak adresi araniyor (yt-dlp -g, cerezsiz) =="; bildir "I araniyor"
+            jq -r '.args[]' v.json > args.txt; mapfile -t ARGS < args.txt; SEC=()
+            for ((i = 0; i < ${#ARGS[@]}; i++)); do case "${ARGS[$i]}" in -f|-S) SEC+=("${ARGS[$i]}" "${ARGS[$((i + 1))]}"); i=$((i + 1));; esac; done
+            [ ${#SEC[@]} -gt 0 ] || SEC=(-f 'bv*+ba/b')
+            echo "   secim: ${SEC[*]}"
+            yt-dlp -g --no-playlist --no-warnings --retries 5 --extractor-retries 5 --js-runtimes node "${SEC[@]}" "$URL" > adresler.txt 2> hata.txt || true
+            mapfile -t ADR < <(grep -E '^https?://' adresler.txt || true)
+            [ ${#ADR[@]} -gt 0 ] || dur "kaynak adresi bulunamadi: $(tail -c 400 hata.txt | URL="$URL" python3 -c 'import os,sys; print(sys.stdin.read().replace(os.environ["URL"], "<adres>").replace("\n", " "))')"
+            for a in "${ADR[@]}"; do echo "::add-mask::$a"
+              H=$(echo "$a" | sed -E 's#^https?://([^/?]+).*#\1#'); IT=$(grep -oE '[?&]itag=[0-9]+' <<< "$a" | head -1 | cut -d= -f2); CL=$(grep -oE '[?&]clen=[0-9]+' <<< "$a" | head -1 | cut -d= -f2); MI=$(grep -oE '[?&]mime=[^&]+' <<< "$a" | head -1 | cut -d= -f2 | sed 's/%2F/\//')
+              echo "   bulundu: ${H} · itag ${IT:--} · ${MI:--} · $(( ${CL:-0} / 1048576 )) MB"
+              case "$H" in *.googlevideo.com) ;; *) dur "kaynak adresi googlevideo degil ($H): aktarici yalniz onu kabul eder";; esac
+            done
+            echo "== 2/4 Adresler Cloudflare aktaricisina yonlendiriliyor: ${CFA} (${#ADR[@]} adres: $([ ${#ADR[@]} -gt 1 ] && echo 'goruntu ve ses ayri, sonra birlestirilecek' || echo 'goruntu + ses tek dosya')) =="
+            DJ=$(for a in "${ADR[@]}"; do printf '%s/%s?u=%s\n' "$CFA" "$CFG" "$(jq -rn --arg u "$a" '$u|@uri')"; done | jq -R . | jq -s .)
+            jq --argjson d "$DJ" '.dogrudan = $d' v.json > v2.json && mv v2.json v.json
+            bildir "I aktarici ${#ADR[@]} adres"
+            echo "== 3/4 Aktaricidan indiriliyor =="
+          fi
           KAYNAK=$(jq -r '.kaynak // ""' v.json)
           DOGRUDAN=$(jq -r '(.dogrudan // []) | length' v.json)
           if [ "$DOGRUDAN" -gt 0 ]; then
@@ -79,6 +103,7 @@ jobs:
             else mv out/p0 out/video.mp4; fi
             echo '{}' > out/video.info.json
             V=$(ls out/video.* | grep -v '\.info\.json$' | head -1 || true)
+            [ -n "$(jq -r '.cf.adres // ""' v.json)" ] && echo "== 4/4 Indi: $(( $(stat -c %s "$V") / 1048576 )) MB; Premiere uyumu kontrolu, sifreleme ve yukleme =="
           elif [ -n "$KAYNAK" ]; then
             mkdir -p out yk; bildir "I aliniyor"
             for t in 1 2 3; do gh release download "$KAYNAK" -R "${{ github.repository }}" -p 'kaynak.enc.*' -D yk --clobber && break; [ $t = 3 ] && dur "yuklenen dosya alinamadi"; sleep 5; done
