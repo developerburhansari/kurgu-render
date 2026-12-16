@@ -71,9 +71,36 @@ jobs:
             echo "== 2/4 Cloudflare aktaricisi: $(jq -r .cfBilgi.host v.json) ($(jq -r '.cfBilgi.profil // "-"' v.json)) =="
             echo "== 3/4 Aktaricidan indiriliyor =="; bildir "I aktarici $(jq -r .cfBilgi.n v.json) adres"
           fi
+          # parcali donusturme (kullanici 16 Ara: "donusturmeyi makinelere bolup en son birlestirelim"): panel uzun videoyu
+          # ~5 dk'lik parcalara boler; bu is aktaricidan YALNIZ kendi araligini (Range) okuyup H.264'e cevirir ya da sesin tamamini AAC yapar
+          PARCA=0
+          if [ "$(jq -r '.parca.u // ""' v.json)" != "" ]; then
+            PARCA=1; PU=$(jq -r .parca.u v.json); echo "::add-mask::$PU"
+            PT=$(jq -r .parca.tur v.json); PB=$(jq -r .parca.bas v.json); PS=$(jq -r .parca.sure v.json); PN=$(jq -r .parca.no v.json); PK=$(jq -r .parca.toplam v.json)
+            mkdir -p out; echo '{}' > out/video.info.json
+            if [ "$PT" = ses ]; then
+              echo "== Ses parcasi: tum ses AAC 192k (${PS} sn) =="; bildir "I parca ses"
+              ARGS=(-i "$PU" -map 0:a:0 -vn -c:a aac -b:a 192k); CIK=out/video.m4a
+            else
+              echo "== Goruntu parcasi ${PN}/${PK}: ${PB}. sn'den ${PS} sn, H.264 ultrafast crf 18 =="; bildir "I parca $PN"
+              ARGS=(-ss "$PB" -t "$PS" -i "$PU" -map 0:v:0 -an -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p); CIK=out/video.mp4
+            fi
+            T0=$(date +%s); rm -f ilerleme.txt
+            ffmpeg -y -hide_banner -v error -nostats -progress ilerleme.txt -user_agent 'Mozilla/5.0' -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "${ARGS[@]}" -movflags +faststart "$CIK" & FP=$!
+            while kill -0 $FP 2>/dev/null; do
+              sleep 5; [ -f ilerleme.txt ] || continue
+              OT=$(grep -oE '^out_time_us=[0-9]+' ilerleme.txt | tail -1 | cut -d= -f2); OT=$(( ${OT:-0} / 1000000 ))
+              HZ=$(grep -oE '^speed=.*' ilerleme.txt | tail -1 | cut -d= -f2 | tr -d ' '); FPS=$(grep -oE '^fps=.*' ilerleme.txt | tail -1 | cut -d= -f2)
+              BY=$(stat -c %s "$CIK" 2>/dev/null || echo 0); DT=$(( $(date +%s) - T0 )); Y=$(( OT * 100 / (PS > 0 ? PS : 1) ))
+              echo "parca: %$Y · ${OT}/${PS} sn · ${FPS:-?} fps · hiz ${HZ:-?} · $((BY / 1048576)) MB · ${DT} sn"; bildir "I yuzde $Y $((BY / 1048576))MiB"
+            done
+            wait $FP || dur "parca donusturulemedi"
+            V=$CIK; echo "parca bitti: $(( $(stat -c %s "$V") / 1048576 )) MB ($(( $(date +%s) - T0 )) sn)"
+          fi
           KAYNAK=$(jq -r '.kaynak // ""' v.json)
           DOGRUDAN=$(jq -r '(.dogrudan // []) | length' v.json)
-          if [ "$DOGRUDAN" -gt 0 ]; then
+          if [ "$PARCA" = 1 ]; then :
+          elif [ "$DOGRUDAN" -gt 0 ]; then
             # deneme (kullanici 16 Ara): panelin bulup gonderdigi dogrudan dosya adresleri (goruntu, ses) indirilip birlestirilir
             mkdir -p out; bildir "I indiriliyor"; I=0
             for u in $(jq -r '.dogrudan[]' v.json); do
@@ -174,7 +201,7 @@ jobs:
           case "$VC" in vp8|vp9|av1) VA=(-c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p); D=1;; esac
           case "$AC" in opus|vorbis) AA=(-c:a aac -b:a 192k); D=1;; esac
           [ "${V##*.}" != mp4 ] && D=1
-          if [ $D = 1 ]; then
+          if [ $D = 1 ] && [ "$PARCA" != 1 ]; then
             echo "Premiere uyumu: goruntu ${VC:--} ses ${AC:--} donusturuluyor"; bildir "I donusturuluyor ${VC:--} ${AC:--}"
             # ilerleme (kullanici 16 Ara: "bu asamada da tum ilerleme loglarini gorelim"): ffmpeg -progress her 5 sn loga ve panele
             SURE=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$V" 2>/dev/null | cut -d. -f1 || true); SURE=${SURE:-0}; T0=$(date +%s)
