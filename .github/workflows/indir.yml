@@ -62,13 +62,13 @@ jobs:
                 done
               else ( curl -sS -L -o "out/p$I.0" -w '%{http_code}' -A 'Mozilla/5.0' "$u" > kod.0.txt 2> curl_hata.txt || echo 000 > kod.0.txt ) & fi
               while [ -n "$(jobs -r)" ]; do
-                sleep 5; S=$(cat out/p$I.* out/q$I.* 2>/dev/null | wc -c); DT=$(( $(date +%s) - T0 )); HIZ=$(( (S - ONC) / 5 / 1024 )); ONC=$S
+                sleep 5; S=$( (cat out/p$I.* out/q$I.* 2>/dev/null || true) | wc -c); DT=$(( $(date +%s) - T0 )); HIZ=$(( (S - ONC) / 5 / 1024 )); ONC=$S
                 if [ "$TOP" -gt 0 ]; then Y=$(( S * 100 / TOP )); echo "adres $I: %$Y · $((S / 1048576)) / $((TOP / 1048576)) MB · ${HIZ} KB/sn · ${DT} sn"; bildir "I yuzde $Y $((S / 1048576))MiB"
                 else echo "adres $I: $((S / 1048576)) MB · ${HIZ} KB/sn · ${DT} sn"; fi
               done
               wait || true
               cat $(ls out/p$I.* | sort -t. -k2 -n) > "out/p$I"; rm -f out/p$I.*
-              K=$(cat kod.*.txt 2>/dev/null | sort -u | tr '\n' ' '); K=${K% }; rm -f kod.*.txt
+              K=$( (cat kod.*.txt 2>/dev/null || true) | sort -u | tr '\n' ' '); K=${K% }; rm -f kod.*.txt
               [ -s curl_hata.txt ] && echo "curl: $(head -c 300 curl_hata.txt)"
               if [ "$TOP" -gt 0 ] && [ "$(stat -c %s "out/p$I")" = "$TOP" ]; then K=200; fi
               echo "adres $I: HTTP $K, $(( $(stat -c %s "out/p$I" 2>/dev/null || echo 0) / 1048576 )) MB ($(( $(date +%s) - T0 )) sn)"
