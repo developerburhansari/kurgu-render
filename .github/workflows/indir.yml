@@ -86,11 +86,15 @@ jobs:
               if [ "$TOP" -gt 0 ]; then N=8; PB=$(( (TOP + N - 1) / N ))
                 for j in $(seq 0 $((N - 1))); do A=$(( j * PB )); B=$(( A + PB - 1 )); [ $B -lt $TOP ] || B=$((TOP - 1)); [ $A -lt $TOP ] || continue
                   # yarim kalan aralik bastan degil kaldigi yerden devam eder (eskiden bastan iniyordu: ilerleme geri gidiyordu)
-                  ( : > "out/p$I.$j"; for d in 1 2 3 4 5 6; do V0=$(stat -c %s "out/p$I.$j"); [ $V0 -ge $((B - A + 1)) ] && break
-                      curl -sS -L -r "$((A + V0))-$B" -o "out/q$I.$j" -w '%{http_code}' -A 'Mozilla/5.0' "$u" > kod.$j.txt 2>> curl_hata.txt; cat "out/q$I.$j" >> "out/p$I.$j" 2>/dev/null; rm -f "out/q$I.$j"
-                      [ "$(stat -c %s "out/p$I.$j")" -ge $((B - A + 1)) ] && break; sleep 3; done ) &
+                  # (16 Ara) yalniz 200/206 yanitlar eklenir (hata metni dosyaya karismaz); yarim kalan aralik 12 kez, artan beklemeyle denenir
+                  ( : > "out/p$I.$j"; for d in $(seq 1 12); do V0=$(stat -c %s "out/p$I.$j"); [ $V0 -ge $((B - A + 1)) ] && break
+                      KD=$(curl -sS -L -r "$((A + V0))-$B" -o "out/q$I.$j" -w '%{http_code}' -A 'Mozilla/5.0' "$u" 2>> curl_hata.txt || true)
+                      if [ "$KD" = 200 ] || [ "$KD" = 206 ]; then cat "out/q$I.$j" >> "out/p$I.$j" 2>/dev/null
+                      else echo "aralik $j deneme $d: HTTP $KD $(head -c 160 "out/q$I.$j" 2>/dev/null | tr -c '[:print:]' ' ')"; fi
+                      echo "$KD" > kod.$j.txt; rm -f "out/q$I.$j"
+                      [ "$(stat -c %s "out/p$I.$j")" -ge $((B - A + 1)) ] && { echo 206 > kod.$j.txt; break; }; sleep $((d * 2)); done ) &
                 done
-              else ( curl -sS -L -o "out/p$I.0" -w '%{http_code}' -A 'Mozilla/5.0' "$u" > kod.0.txt 2> curl_hata.txt || echo 000 > kod.0.txt ) & fi
+              else ( curl -sS -L -o "out/p$I.0" -w '%{http_code}\n' -A 'Mozilla/5.0' "$u" > kod.0.txt 2> curl_hata.txt || echo 000 > kod.0.txt ) & fi
               while [ -n "$(jobs -r)" ]; do
                 sleep 5; S=$( (cat out/p$I.* out/q$I.* 2>/dev/null || true) | wc -c); DT=$(( $(date +%s) - T0 )); HIZ=$(( (S - ONC) / 5 / 1024 )); ONC=$S
                 if [ "$TOP" -gt 0 ]; then Y=$(( S * 100 / TOP )); echo "adres $I: %$Y · $((S / 1048576)) / $((TOP / 1048576)) MB · ${HIZ} KB/sn · ${DT} sn"; bildir "I yuzde $Y $((S / 1048576))MiB"
@@ -100,7 +104,8 @@ jobs:
               cat $(ls out/p$I.* | sort -t. -k2 -n) > "out/p$I"; rm -f out/p$I.*
               K=$( (cat kod.*.txt 2>/dev/null || true) | sort -u | tr '\n' ' '); K=${K% }; rm -f kod.*.txt
               [ -s curl_hata.txt ] && echo "curl: $(head -c 300 curl_hata.txt)"
-              if [ "$TOP" -gt 0 ] && [ "$(stat -c %s "out/p$I")" = "$TOP" ]; then K=200; fi
+              if [ "$TOP" -gt 0 ]; then if [ "$(stat -c %s "out/p$I")" = "$TOP" ]; then K=200; else K="eksik ($(stat -c %s "out/p$I") / $TOP bayt; kodlar $K)"; fi
+              elif [ "$K" = 206 ]; then K=200; fi
               echo "adres $I: HTTP $K, $(( $(stat -c %s "out/p$I" 2>/dev/null || echo 0) / 1048576 )) MB ($(( $(date +%s) - T0 )) sn)"
               [ "$K" = 200 ] || [ "$K" = 206 ] || echo "sunucu yaniti: $(head -c 300 "out/p$I" | tr -c '[:print:]' ' ')"
               [ "$K" = 200 ] || [ "$K" = 206 ] || dur "dogrudan adres indirilemedi: HTTP $K (adres $I)"
