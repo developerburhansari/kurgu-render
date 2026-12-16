@@ -170,7 +170,8 @@ jobs:
           VC=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of csv=p=0 "$V" 2>/dev/null | head -1 || true)
           AC=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$V" 2>/dev/null | head -1 || true)
           VA=(-c:v copy); AA=(-c:a copy); D=0
-          case "$VC" in vp8|vp9|av1) VA=(-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p); D=1;; esac
+          # (kullanici 16 Ara: "cok yavas", 63 dk video veryfast ile ~3x hizda ~21 dk) ultrafast ~3 kat hizli; dosya buyur, kalite ayni duzeyde (crf 18)
+          case "$VC" in vp8|vp9|av1) VA=(-c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p); D=1;; esac
           case "$AC" in opus|vorbis) AA=(-c:a aac -b:a 192k); D=1;; esac
           [ "${V##*.}" != mp4 ] && D=1
           if [ $D = 1 ]; then
